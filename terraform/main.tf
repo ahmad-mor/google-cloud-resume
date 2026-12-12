@@ -9,7 +9,6 @@ terraform {
 }
 
 provider "google" {
-  credentials = file("credentials.json")
   project     = var.project_id
   region      = var.region
 }
@@ -41,6 +40,10 @@ resource "google_firestore_document" "visitor_counter" {
   collection  = "voters"
   document_id = "status"
   fields      = "{\"count\":{\"integerValue\":\"0\"}}"
+
+  lifecycle {
+    ignore_changes = [fields]
+  }
 }
 
 # 4. نشر خدمة الـ Backend API على Cloud Run (Function/Python)
@@ -90,6 +93,15 @@ resource "google_cloud_run_v2_service" "frontend_web" {
   }
 
   depends_on = [google_project_service.services]
+
+    lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+      template[0].containers[0].image,
+      template[0].labels,
+    ]
+  }
 }
 
 # السماح للعامة بفتح الـ Frontend
