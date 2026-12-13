@@ -7,76 +7,126 @@ on:
   pull_request:
     branches:
       - main
+
+env:
+  IMAGE: europe-west1-docker.pkg.dev/cloud-resume-project-504113/cloud-resume/frontend:${{ github.sha }}
+  WIF_PROVIDER: projects/800123700387/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+  SERVICE_ACCOUNT: github-actions-sa@cloud-resume-project-504113.iam.gserviceaccount.com
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-    - name: Install dependencies
-      run: pip install -r Backend/requirements.txt pytest ruff
+      - name: Install dependencies
+        run: pip install -r Backend/requirements.txt pytest ruff
 
-    - name: Check backend code for errors
-      run: ruff check Backend --select E9,F63,F7,F82
+      - name: Check backend code for errors
+        run: ruff check Backend --select E9,F63,F7,F82
 
-    - name: Run unit tests
-      run: pytest Backend -v
+      - name: Run unit tests
+        run: pytest Backend -v
 
-  deploy:
+  build:
     needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
-    env:
-      IMAGE: europe-west1-docker.pkg.dev/cloud-resume-project-504113/cloud-resume/frontend:${{ github.sha }}
-
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Authenticate to Google Cloud
-      uses: google-github-actions/auth@v2
-      with:
-        workload_identity_provider: projects/800123700387/locations/global/workloadIdentityPools/github-pool/providers/github-provider
-        service_account: github-actions-sa@cloud-resume-project-504113.iam.gserviceaccount.com
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
 
-    - name: Set up Cloud SDK
-      uses: google-github-actions/setup-gcloud@v2
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
 
-    - name: Deploy Backend API (Python function) to Cloud Run
-      run: |
-        gcloud run deploy visitor-counter-api \
-          --source Backend \
-          --function hello_http \
-          --base-image python312 \
-          --region europe-west1 \
-          --project cloud-resume-project-504113 \
-          --allow-unauthenticated \
-          --quiet
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
 
-    - name: Configure Docker for Artifact Registry
-      run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+      - name: Build frontend image
+        run: docker build -t $IMAGE .
 
-    - name: Build frontend image
-      run: docker build -t $IMAGE .
+      - name: Push frontend image
+        run: docker push $IMAGE
 
-    - name: Push frontend image
-      run: docker push $IMAGE
+  deploy-staging:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
 
-    - name: Deploy frontend to Cloud Run
-      run: |
-        gcloud run deploy cloud-resume \
-          --image $IMAGE \
-          --labels commit-sha=${{ github.sha }} \
-          --region europe-west1 \
-          --project cloud-resume-project-504113 \
-          --allow-unauthenticated \
-          --quiet
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy frontend to staging
+        run: |
+          gcloud run deploy cloud-resume-staging \
+            --image $IMAGE \
+            --labels commit-sha=${{ github.sha }} \
+            --region europe-west1 \
+            --project cloud-resume-project-504113 \
+            --allow-unauthenticated \
+            --quiet
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy Backend API (Python function) to Cloud Run
+        run: |
+          gcloud run deploy visitor-counter-api \
+            --source Backend \
+            --function hello_http \
+            --base-image python312 \
+            --region europe-west1 \
+            --project cloud-resume-project-504113 \
+            --allow-unauthenticated \
+            --quiet
+
+      - name: Deploy frontend to production
+        run: |
+          gcloud run deploy cloud-resume \
+            --image $IMAGE \
+            --labels commit-sha=${{ github.sha }} \
+            --region europe-west1 \
+            --project cloud-resume-project-504113 \
+            --allow-unauthenticated \
+            --quiet
